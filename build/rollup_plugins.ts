@@ -43,7 +43,14 @@ export const plugins = (production: boolean): Plugin[] => [
         sourceMap: true
     }),
     nodeResolve,
-    typescript(),
+    typescript({
+        tsconfig: './tsconfig.json',
+        compilerOptions: {
+            declaration: false,
+            declarationMap: false,
+            outDir: undefined,
+        }
+    }),
     commonjs({
         // global keyword handling causes Webpack compatibility issues, so we disabled it:
         // https://github.com/mapbox/mapbox-gl-js/pull/6956

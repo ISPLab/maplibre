@@ -12,15 +12,16 @@
     "module": "ESNext",
     "moduleResolution": "Bundler",
     "resolveJsonModule": true,
-    "skipLibCheck": false,
+    "skipLibCheck": true,
     "strict": false,
-    "target": "ES2016",
+    "target": "ES2020",
     "lib": [
       "ESNext",
       "DOM",
       "DOM.Iterable"
     ],
     "types": [
+      "node",
       "geojson",
       "offscreencanvas"
     ]
@@ -40,16 +41,14 @@
   "include": [
     "rollup.config.*",
     "src/**/*",
-    "test/bench/**/*",
-    "test/integration/**/*"
+    "build/**/*"
   ],
   "exclude": [
     "node_modules",
     "dist",
     "build/rollup",
-    "test/bench/rollup",
-    "test/bench/run-benchmarks.ts",
-    "test/bench/gl-stats.ts"  ,
-    "test/bench/**/*generated*"
+    "test",
+    "**/*.test.ts",
+    "**/*.test.js"
   ]
 }

@@ -35,12 +35,20 @@ export class CanonicalTileID implements ICanonicalTileID {
 
     /**
      * given a list of urls, choose a url template and return a tile URL
+     * @param urls - array of URL templates
+     * @param pixelRatio - pixel ratio for retina displays
+     * @param scheme - coordinate scheme (tms or xyz)
+     * @param urlIndex - optional specific URL index to use (for fallback/retry)
      */
-    url(urls: Array<string>, pixelRatio: number, scheme?: string | null) {
+    url(urls: Array<string>, pixelRatio: number, scheme?: string | null, urlIndex?: number) {
         const bbox = getTileBBox(this.x, this.y, this.z);
         const quadkey = getQuadkey(this.z, this.x, this.y);
 
-        return urls[(this.x + this.y) % urls.length]
+        // Use specific URL index if provided (for fallback), otherwise use modulo distribution
+        const selectedIndex = urlIndex !== undefined ? urlIndex : (this.x + this.y) % urls.length;
+        const selectedUrl = urls[selectedIndex % urls.length];
+
+        return selectedUrl
             .replace(/{prefix}/g, (this.x % 16).toString(16) + (this.y % 16).toString(16))
             .replace(/{z}/g, String(this.z))
             .replace(/{x}/g, String(this.x))

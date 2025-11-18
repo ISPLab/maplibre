@@ -175,7 +175,11 @@ export class RasterTileSource extends Evented implements Source {
     }
 
     async loadTile(tile: Tile): Promise<void> {
-        const url = tile.tileID.canonical.url(this.tiles, this.map.getPixelRatio(), this.scheme);
+        const urlIndex = tile.currentUrlIndex;
+        const url = tile.tileID.canonical.url(this.tiles, this.map.getPixelRatio(), this.scheme, urlIndex);
+        
+        console.log(`[RasterTileSource] Loading tile ${tile.tileID.toString()} from URL index ${urlIndex}`);
+        
         tile.abortController = new AbortController();
         try {
             const response = await ImageRequest.getImage(this.map._requestManager.transformRequest(url, ResourceType.Tile), tile.abortController, this.map._refreshExpiredTiles);
@@ -199,12 +203,41 @@ export class RasterTileSource extends Evented implements Source {
                     tile.texture.bind(gl.LINEAR, gl.CLAMP_TO_EDGE, gl.LINEAR_MIPMAP_NEAREST);
                 }
                 tile.state = 'loaded';
+                
+                // Success! Reset URL tracking
+                tile.resetUrlTracking();
             }
         } catch (err) {
             delete tile.abortController;
             if (tile.aborted) {
                 tile.state = 'unloaded';
             } else if (err) {
+                // Handle URL fallback on error
+                if (this.tiles.length > 1) {
+                    tile.markUrlFailed(urlIndex);
+                    tile.retryCount++;
+                    
+                    // Try next URL if available
+                    if (tile.shouldRetryWithFallback(this.tiles.length)) {
+                        const nextUrlIndex = tile.getNextUrlIndex(this.tiles.length);
+                        if (nextUrlIndex >= 0) {
+                            console.warn(`[RasterTileSource] Retrying tile ${tile.tileID.toString()} with URL index ${nextUrlIndex} (attempt ${tile.retryCount}/${tile.maxRetries})`);
+                            tile.currentUrlIndex = nextUrlIndex;
+                            
+                            // Reset state for retry
+                            tile.state = 'loading';
+                            
+                            // Retry with exponential backoff
+                            const backoffDelay = Math.min(1000 * Math.pow(2, tile.retryCount - 1), 5000);
+                            await new Promise(resolve => setTimeout(resolve, backoffDelay));
+                            
+                            return this.loadTile(tile);
+                        }
+                    }
+                    
+                    console.error(`[RasterTileSource] All URLs failed for tile ${tile.tileID.toString()}`);
+                }
+                
                 tile.state = 'errored';
                 throw err;
             }

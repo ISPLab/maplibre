@@ -191,7 +191,11 @@ export class VectorTileSource extends Evented implements Source {
     }
 
     async loadTile(tile: Tile): Promise<void> {
-        const url = tile.tileID.canonical.url(this.tiles, this.map.getPixelRatio(), this.scheme);
+        const urlIndex = tile.currentUrlIndex;
+        const url = tile.tileID.canonical.url(this.tiles, this.map.getPixelRatio(), this.scheme, urlIndex);
+        
+        console.log(`[VectorTileSource] Loading tile ${tile.tileID.toString()} from URL index ${urlIndex}`);
+        
         const params: WorkerTileParameters = {
             request: this.map._requestManager.transformRequest(url, ResourceType.Tile),
             uid: tile.uid,
@@ -225,6 +229,9 @@ export class VectorTileSource extends Evented implements Source {
             if (tile.aborted) {
                 return;
             }
+            
+            // Success! Reset URL tracking
+            tile.resetUrlTracking();
             this._afterTileLoadWorkerResponse(tile, data);
         } catch (err) {
             delete tile.abortController;
@@ -232,6 +239,30 @@ export class VectorTileSource extends Evented implements Source {
             if (tile.aborted) {
                 return;
             }
+            
+            // Handle URL fallback on error
+            if (err && err.status !== 404 && this.tiles.length > 1) {
+                tile.markUrlFailed(urlIndex);
+                tile.retryCount++;
+                
+                // Try next URL if available
+                if (tile.shouldRetryWithFallback(this.tiles.length)) {
+                    const nextUrlIndex = tile.getNextUrlIndex(this.tiles.length);
+                    if (nextUrlIndex >= 0) {
+                        console.warn(`[VectorTileSource] Retrying tile ${tile.tileID.toString()} with URL index ${nextUrlIndex} (attempt ${tile.retryCount}/${tile.maxRetries})`);
+                        tile.currentUrlIndex = nextUrlIndex;
+                        
+                        // Retry with exponential backoff
+                        const backoffDelay = Math.min(1000 * Math.pow(2, tile.retryCount - 1), 5000);
+                        await new Promise(resolve => setTimeout(resolve, backoffDelay));
+                        
+                        return this.loadTile(tile);
+                    }
+                }
+                
+                console.error(`[VectorTileSource] All URLs failed for tile ${tile.tileID.toString()}`);
+            }
+            
             if (err && err.status !== 404) {
                 throw err;
             }

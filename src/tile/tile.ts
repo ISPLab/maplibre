@@ -98,6 +98,12 @@ export class Tile {
     neighboringTiles: any;
     dem: DEMData;
     demMatrix: mat4;
+    
+    // URL fallback tracking
+    failedUrlIndices: Set<number> = new Set();
+    currentUrlIndex: number = 0;
+    retryCount: number = 0;
+    maxRetries: number = 3;
     aborted: boolean;
     needsHillshadePrepare: boolean;
     needsTerrainPrepare: boolean;
@@ -527,5 +533,46 @@ export class Tile {
             }
         }
         return false;
+    }
+
+    /**
+     * Get the next URL index to try for fallback
+     * Returns -1 if all URLs have been tried
+     */
+    getNextUrlIndex(totalUrls: number): number {
+        if (totalUrls <= 1) return -1; // No fallback available
+        
+        // Try to find an untried URL
+        for (let i = 0; i < totalUrls; i++) {
+            if (!this.failedUrlIndices.has(i)) {
+                return i;
+            }
+        }
+        
+        return -1; // All URLs have failed
+    }
+
+    /**
+     * Mark a URL index as failed and prepare for retry with next URL
+     */
+    markUrlFailed(urlIndex: number) {
+        this.failedUrlIndices.add(urlIndex);
+        console.warn(`[Tile Fallback] URL index ${urlIndex} failed for tile ${this.tileID.toString()}`);
+    }
+
+    /**
+     * Check if we should retry with a different URL
+     */
+    shouldRetryWithFallback(totalUrls: number): boolean {
+        return this.retryCount < this.maxRetries && this.failedUrlIndices.size < totalUrls;
+    }
+
+    /**
+     * Reset URL fallback tracking (for successful loads)
+     */
+    resetUrlTracking() {
+        this.failedUrlIndices.clear();
+        this.retryCount = 0;
+        this.currentUrlIndex = 0;
     }
 }
