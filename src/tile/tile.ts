@@ -29,10 +29,10 @@ import type {IReadonlyTransform} from '../geo/transform_interface';
 import type {LayerFeatureStates} from '../source/source_state';
 import type Point from '@mapbox/point-geometry';
 import type {mat4} from 'gl-matrix';
-import type {VectorTileLayer} from '@mapbox/vector-tile';
 import type {ExpiryData} from '../util/ajax';
 import type {QueryRenderedFeaturesOptionsStrict, QuerySourceFeatureOptionsStrict} from '../source/query_features';
 import type {DashEntry} from '../render/line_atlas';
+import type {VectorTileLayerLike} from '@maplibre/vt-pbf';
 /**
  * The tile's state, can be:
  *
@@ -93,9 +93,9 @@ export class Tile {
     showCollisionBoxes: boolean;
     placementSource: any;
     actor: Actor;
-    vtLayers: {[_: string]: VectorTileLayer};
+    vtLayers: {[_: string]: VectorTileLayerLike};
 
-    neighboringTiles: any;
+    neighboringTiles: Record<string, {backfilled: boolean}>;
     dem: DEMData;
     demMatrix: mat4;
     
@@ -121,7 +121,7 @@ export class Tile {
     hasRTLText: boolean;
     dependencies: any;
     rtt: Array<{id: number; stamp: number}>;
-    rttCoords: {[_:string]: string};
+    rttFingerprint: {[sourceId:string]: string};
 
     /**
      * @param tileID - the tile ID
@@ -139,7 +139,7 @@ export class Tile {
         this.hasRTLText = false;
         this.dependencies = {};
         this.rtt = [];
-        this.rttCoords = {};
+        this.rttFingerprint = {};
 
         // Counts the number of times a response was already expired when
         // received. We're using this to add a delay when making a new request

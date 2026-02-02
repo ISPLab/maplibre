@@ -3,11 +3,10 @@ import {extend, warnOnce, type ExactlyOne} from '../util/util';
 import {EXTENT} from '../data/extent';
 import {ResourceType} from '../util/request_manager';
 import {browser} from '../util/browser';
-import {applySourceDiff, isUpdateableGeoJSON, mergeSourceDiffs, toUpdateable} from './geojson_source_diff';
+import {applySourceDiff, mergeSourceDiffs, toUpdateable} from './geojson_source_diff';
 import {getGeoJSONBounds} from '../util/geojson_bounds';
 import {MessageType} from '../util/actor_messages';
 import {tileIdToLngLatBounds} from '../tile/tile_id_to_lng_lat_bounds';
-import {GEOJSON_TILE_LAYER_NAME} from '../data/feature_index';
 
 import type {LngLatBounds} from '../geo/lng_lat_bounds';
 import type {Source} from './source';
@@ -15,6 +14,7 @@ import type {Map} from '../ui/map';
 import type {Dispatcher} from '../util/dispatcher';
 import type {Tile} from '../tile/tile';
 import type {Actor} from '../util/actor';
+import type {GeoJSONWorkerSourceLoadDataResult} from '../util/actor_messages';
 import type {GeoJSONSourceSpecification, PromoteIdSpecification} from '@maplibre/maplibre-gl-style-spec';
 import type {GeoJSONFeatureId, GeoJSONSourceDiff} from './geojson_source_diff';
 import type {GeoJSONWorkerOptions, LoadGeoJSONParameters} from './geojson_worker_source';
@@ -45,12 +45,7 @@ export type GeoJSONSourceShouldReloadTileOptions = {
     /**
      * Refresh all tiles that WILL contain these bounds.
      */
-    nextBounds: LngLatBounds[];
-
-    /**
-     * Refresh all tiles that PREVIOUSLY DID contain these feature ids.
-     */
-    prevIds: Set<GeoJSON.Feature['id']>;
+    affectedBounds: LngLatBounds[];
 };
 
 /**
@@ -395,144 +390,175 @@ export class GeoJSONSource extends Evented implements Source {
         }
 
         const {data, diff} = this._pendingWorkerUpdate;
+        const params = this._getLoadGeoJSONParameters(data, diff);
 
-        const options: LoadGeoJSONParameters = extend({type: this.type}, this.workerOptions);
-        if (data) {
-            if (typeof data === 'string') {
-                options.request = this.map._requestManager.transformRequest(browser.resolveURL(data as string), ResourceType.Source);
-                options.request.collectResourceTiming = this._collectResourceTiming;
-            } else {
-                options.data = data;
-            }
-
+        if (data !== undefined) {
             this._pendingWorkerUpdate.data = undefined;
         } else if (diff) {
-            options.dataDiff = diff;
             this._pendingWorkerUpdate.diff = undefined;
         }
 
         // Reset the flag since this update is using the latest options
         this._pendingWorkerUpdate.optionsChanged = undefined;
 
+        await this._dispatchWorkerUpdate(params);
+    }
+
+    /**
+     * Create the parameters object that will be sent to the worker and used to load GeoJSON.
+     */
+    private _getLoadGeoJSONParameters(data: string | GeoJSON.GeoJSON<GeoJSON.Geometry>, diff: GeoJSONSourceDiff): LoadGeoJSONParameters {
+        const params: LoadGeoJSONParameters = extend({type: this.type}, this.workerOptions);
+
+        // Data comes from a remote url
+        if (typeof data === 'string') {
+            params.request = this.map._requestManager.transformRequest(browser.resolveURL(data as string), ResourceType.Source);
+            params.request.collectResourceTiming = this._collectResourceTiming;
+            return params;
+        }
+
+        // Data is a geojson object
+        if (data !== undefined) {
+            params.data = data;
+            return params;
+        }
+
+        // Data is a differential update
+        if (diff) {
+            params.dataDiff = diff;
+            return params;
+        }
+
+        return params;
+    }
+
+    /**
+     * Send the worker update data from the main thread to the worker
+     */
+    private async _dispatchWorkerUpdate(options: LoadGeoJSONParameters) {
         this._isUpdatingWorker = true;
         this.fire(new Event('dataloading', {dataType: 'source'}));
+
         try {
             const result = await this.actor.sendAsync({type: MessageType.loadData, data: options});
             this._isUpdatingWorker = false;
+
             if (this._removed || result.abandoned) {
                 this.fire(new Event('dataabort', {dataType: 'source'}));
                 return;
             }
 
-            if (result.applyDiff) {
-                this._applyDiff(diff);
-            } else {
+            // Update the copy of the data in this source with the worker result. (only sent for url based geojson data)
+            if (result.data) {
                 this._data = {geojson: result.data};
             }
 
-            let resourceTiming: PerformanceResourceTiming[] = null;
-            if (result.resourceTiming && result.resourceTiming[this.id]) {
-                resourceTiming = result.resourceTiming[this.id].slice(0);
-            }
+            const affectedGeometries = this._applyDiffToSource(options.dataDiff);
+            const shouldReloadTileOptions = this._getShouldReloadTileOptions(affectedGeometries);
 
-            const eventData: any = {dataType: 'source'};
-            if (this._collectResourceTiming && resourceTiming && resourceTiming.length > 0) {
-                extend(eventData, {resourceTiming});
-            }
+            const eventData = {dataType: 'source'};
+            this._applyResourceTiming(eventData, result);
 
-            // although GeoJSON sources contain no metadata, we fire this event to let the TileManager
-            // know its ok to start requesting tiles.
+            // Fire the metadata event to let the TileManager know it's ok to start requesting tiles.
             this.fire(new Event('data', {...eventData, sourceDataType: 'metadata'}));
-            this.fire(new Event('data', {...eventData, sourceDataType: 'content', shouldReloadTileOptions: this._getShouldReloadTileOptions(diff)}));
+            this.fire(new Event('data', {...eventData, sourceDataType: 'content', shouldReloadTileOptions}));
         } catch (err) {
             this._isUpdatingWorker = false;
+
             if (this._removed) {
                 this.fire(new Event('dataabort', {dataType: 'source'}));
                 return;
             }
+
             this.fire(new ErrorEvent(err));
         } finally {
-            // If there is more pending data, update worker again.
+            // If there is more pending data, update the worker again.
             if (this._hasPendingWorkerUpdate()) {
                 this._updateWorkerData();
             }
         }
     }
 
-    private _applyDiff(diff: GeoJSONSourceDiff | undefined): void {
+    /**
+     * Apply resource timing data to the event object.
+     */
+    private _applyResourceTiming(eventData: {dataType: string}, result: GeoJSONWorkerSourceLoadDataResult) {
+        if (!this._collectResourceTiming) return;
+
+        const timingData = result.resourceTiming?.[this.id];
+        if (!timingData) return;
+
+        const resourceTiming = timingData.slice(0);
+        if (!resourceTiming?.length) return;
+
+        extend(eventData, {resourceTiming});
+    }
+
+    /**
+     * Apply a diff to this source's data and return the affected feature geometries.
+     * @param diff - The {@link GeoJSONSourceDiff} to apply.
+     * @returns The affected geometries, or undefined if the diff is not applicable or all geometries are affected.
+     */
+    private _applyDiffToSource(diff: GeoJSONSourceDiff): GeoJSON.Geometry[] | undefined {
+        if (!diff) {
+            return undefined;
+        }
+
         const promoteId = typeof this.promoteId === 'string' ? this.promoteId : undefined;
 
         // Lazily convert `this._data` to updateable if it's not already
-        if (
-            !this._data.url &&
-            !this._data.updateable &&
-            isUpdateableGeoJSON(this._data.geojson, promoteId)
-        ) {
-            this._data = {updateable: toUpdateable(this._data.geojson, promoteId)};
+        if (!this._data.url && !this._data.updateable) {
+            const updateable = toUpdateable(this._data.geojson, promoteId);
+            if (!updateable) throw new Error(`GeoJSONSource "${this.id}": GeoJSON data is not compatible with updateData`);
+            this._data = {updateable};
         }
 
-        if (diff && this._data.updateable) {
-            applySourceDiff(this._data.updateable, diff, promoteId);
-        } else {
-            // This should never happen because the worker would not set `applyDiff: true` if the source was not updateable.
-            warnOnce('Cannot apply GeoJSONSource#updateData due to internal error');
+        if (!this._data.updateable) {
+            return undefined;
         }
+        const affectedGeometries = applySourceDiff(this._data.updateable, diff, promoteId);
+
+        if (diff.removeAll || this._options.cluster) {
+            return undefined;
+        }
+
+        return affectedGeometries;
     }
 
-    _getShouldReloadTileOptions(diff?: GeoJSONSourceDiff): GeoJSONSourceShouldReloadTileOptions | undefined {
-        if (this._options.cluster || !diff || diff.removeAll) return undefined;
+    /**
+     * Get options for use in determining whether to reload a tile based on the modified features.
+     * @param affectedGeometries - The feature geometries affected by the update.
+     * @returns A {@link GeoJSONSourceShouldReloadTileOptions} object which contains an array of affected bounds caused by the update.
+     */
+    private _getShouldReloadTileOptions(affectedGeometries: GeoJSON.Geometry[]): GeoJSONSourceShouldReloadTileOptions | undefined {
+        if (!affectedGeometries) return undefined;
 
-        const {add = [], update = [], remove = []} = (diff || {});
-
-        const prevIds = new Set([...update.map(u => u.id), ...remove]);
-
-        for (const id of prevIds.values()) {
-            if (typeof id !== 'number' && this.promoteId == null) {
-                warnOnce(`GeoJSONSource "${this.id}": updateData is slower when using string GeoJSON feature IDs (e.g. "${id}"). Consider using promoteId or numeric IDs for better performance.`);
-                return undefined;
-            }
-        }
-
-        const nextBounds = [
-            ...update.map(f => f.newGeometry),
-            ...add.map(f => f.geometry)
-        ]
+        const affectedBounds = affectedGeometries
             .filter(Boolean)
             .map(g => getGeoJSONBounds(g));
 
-        return {
-            nextBounds,
-            prevIds
-        };
+        return {affectedBounds};
     }
 
     /**
      * Determine whether a tile should be reloaded based on a set of options associated with a {@link MapSourceDataChangedEvent}.
      * @internal
      */
-    shouldReloadTile(tile: Tile, {nextBounds, prevIds}: GeoJSONSourceShouldReloadTileOptions) : boolean {
-        if (!tile.latestFeatureIndex) {
-            return tile.state !== 'unloaded';
+    shouldReloadTile(tile: Tile, {affectedBounds}: GeoJSONSourceShouldReloadTileOptions) : boolean {
+        if (tile.state === 'loading') {
+            return true;
+        }
+        if (tile.state === 'unloaded') {
+            return false;
         }
 
-        // Update the tile if it PREVIOUSLY contained an updated feature.
-        const layers = tile.latestFeatureIndex.loadVTLayers();
-        for (let i = 0; i < tile.latestFeatureIndex.featureIndexArray.length; i++) {
-            const featureIndex = tile.latestFeatureIndex.featureIndexArray.get(i);
-            const feature = layers[GEOJSON_TILE_LAYER_NAME].feature(featureIndex.featureIndex);
-            const id = tile.latestFeatureIndex.getId(feature, GEOJSON_TILE_LAYER_NAME);
-            if (prevIds.has(id)) {
-                return true;
-            }
-        }
-
-        // Update the tile if it WILL NOW contain an updated feature.
+        // Update the tile if contained or will contain an updated feature.
         const {buffer, extent} = this.workerOptions.geojsonVtOptions;
         const tileBounds = tileIdToLngLatBounds(
             tile.tileID.canonical,
             buffer / extent
         );
-        for (const bounds of nextBounds) {
+        for (const bounds of affectedBounds) {
             if (tileBounds.intersects(bounds)) {
                 return true;
             }

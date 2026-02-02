@@ -27,10 +27,9 @@ export type GetClusterLeavesParams = ClusterIDAndSource & { limit: number; offse
  * The result of the call to load a geojson source
  */
 export type GeoJSONWorkerSourceLoadDataResult = {
-    data?: GeoJSON.GeoJSON;
-    applyDiff?: boolean;
     resourceTiming?: {[_: string]: Array<PerformanceResourceTiming>};
     abandoned?: boolean;
+    data?: GeoJSON.GeoJSON;
 };
 
 /**

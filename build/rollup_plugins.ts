@@ -20,7 +20,7 @@ export const nodeResolve = resolve({
     preferBuiltins: false
 });
 
-export const plugins = (production: boolean): Plugin[] => [
+export const plugins = (production: boolean, outDir?: string): Plugin[] => [
     json(),
     // https://github.com/zaach/jison/issues/351
     replace({
@@ -48,7 +48,7 @@ export const plugins = (production: boolean): Plugin[] => [
         compilerOptions: {
             declaration: false,
             declarationMap: false,
-            outDir: undefined,
+            outDir: outDir,
         }
     }),
     commonjs({
